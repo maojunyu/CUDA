@@ -14,4 +14,4 @@ set_target_properties(toolchain_saxpy PROPERTIES
     CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
 )
 
-target_link_libraries(toolchain_saxpy PRIVATE CUDA::cudart)
+target_link_libraries(toolchain_saxpy PRIVATE study_utils CUDA::cudart)

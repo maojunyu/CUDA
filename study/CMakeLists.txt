@@ -4,7 +4,8 @@
 # 用于调参、计时、与 CPU/cuBLAS 参考比对。跑出最优版本后，
 # 把它"晋升"到 ops/src/ 对应文件，对外 API 保持不变。
 
+add_subdirectory(utils)            # 公共辅助函数（计时/错误检查/带宽计算，header-only）
 add_subdirectory(00_toolchain)      # 工具链冒烟测试（SAXPY）
+add_subdirectory(01_ElementWise)    # 逐元素操作
 add_subdirectory(sgemm)             # SGEMM 学习：V0~V9 + Tensor Core T0/T1
-add_subdirectory(cublas)            # cuBLAS 参考基准
 add_subdirectory(flash_attention)   # FlashAttention 学习

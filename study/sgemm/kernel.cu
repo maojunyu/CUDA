@@ -13,93 +13,14 @@ using namespace nvcuda;   // wmma 接口在 nvcuda 命名空间
 #include <cstdlib>
 #include <cstring>
 
+#include "CudaTimeHelper.h"
+#include "bench_utils.h"
+using namespace cuda_utils;
+
 const int M = 4096;
 const int N = 4096;
 const int K = 4096;
 const int BLOCK = 16;
-
-// 设备端分步计时（CUDA Event，单位 ms）
-struct CudaStepTimer {
-    cudaEvent_t start = nullptr;
-    cudaEvent_t stop = nullptr;
-
-    CudaStepTimer() {
-        cudaEventCreate(&start);
-        cudaEventCreate(&stop);
-    }
-    ~CudaStepTimer() {
-        cudaEventDestroy(start);
-        cudaEventDestroy(stop);
-    }
-
-    void begin() { cudaEventRecord(start); }
-
-    float end(const char* name) {
-        cudaEventRecord(stop);
-        cudaEventSynchronize(stop);
-        float ms = 0.0f;
-        cudaEventElapsedTime(&ms, start, stop);
-        printf("  [GPU] %-32s %9.3f ms\n", name, ms);
-        return ms;
-    }
-};
-
-// 主机端分步计时（std::chrono，单位 ms）
-struct HostStepTimer {
-    std::chrono::high_resolution_clock::time_point t0;
-
-    void begin() { t0 = std::chrono::high_resolution_clock::now(); }
-
-    double end(const char* name) {
-        const auto t1 = std::chrono::high_resolution_clock::now();
-        const double ms =
-            std::chrono::duration<double, std::milli>(t1 - t0).count();
-        printf("  [CPU] %-32s %9.3f ms\n", name, ms);
-        return ms;
-    }
-};
-
-void randomMatrix(float* matrix, int rows, int cols) {
-    for (int i = 0; i < rows; ++i) {
-        for (int j = 0; j < cols; ++j) {
-            matrix[i * cols + j] = static_cast<float>(rand()) / RAND_MAX;
-        }
-    }
-}
-
-// 以 C_ref 为基准比对，输出最大绝对/相对误差与不匹配元素个数
-// tol 为相对误差容差；Tensor Core(TF32) 精度 ~1e-3，需传更大的 tol。
-void compareMatrix(const float* C_ref, const float* C_test, int rows, int cols, double tol = 1e-4) {
-    double max_abs_diff = 0.0;
-    double max_rel_diff = 0.0;
-    int mismatches = 0;
-
-    for (int i = 0; i < rows; ++i) {
-        for (int j = 0; j < cols; ++j) {
-            const int idx = i * cols + j;
-            const double ref = static_cast<double>(C_ref[idx]);
-            const double diff = std::fabs(ref - static_cast<double>(C_test[idx]));
-            const double rel = diff / std::max(1.0, std::fabs(ref));
-
-            max_abs_diff = std::max(max_abs_diff, diff);
-            max_rel_diff = std::max(max_rel_diff, rel);
-
-            if (rel > tol) {
-                if (mismatches < 5) {
-                    printf("  Mismatch at (%d, %d): CPU = %f, GPU = %f, rel = %.3e\n",
-                           i, j, C_ref[idx], C_test[idx], rel);
-                }
-                ++mismatches;
-            }
-        }
-    }
-
-    printf("[Compare] max_abs_diff = %.6e, max_rel_diff = %.6e, mismatches = %d / %d\n",
-           max_abs_diff, max_rel_diff, mismatches, rows * cols);
-    printf("[Compare] %s (tolerance: rel <= %g)\n",
-           mismatches == 0 ? "PASS - CPU and GPU results match."
-                           : "FAIL - CPU and GPU results differ.", tol);
-}
 
 void cpuSgemm(const float* A, const float* B, float* C, int M, int N, int K) {
     for (int i = 0; i < M; ++i) {
@@ -739,8 +660,8 @@ __global__ void cudaSgemm_T1(float* A, float* B, float* C, int M, int N, int K) 
 int main() {
     printf("SGEMM %dx%dx%d, block = %dx%d\n\n", M, N, K, BLOCK, BLOCK);
 
-    CudaStepTimer gpu_timer;
-    HostStepTimer host_timer;
+    GpuTimer gpu_timer;
+    CpuTimer host_timer;
 
     // 1. 初始化 CUDA 设备
     int device = 0;
@@ -759,8 +680,8 @@ int main() {
 
     // 3. 初始化矩阵 A 和 B
     host_timer.begin();
-    randomMatrix(h_A, M, K);
-    randomMatrix(h_B, K, N);
+    fill_random(h_A, static_cast<size_t>(M) * K, 1u);
+    fill_random(h_B, static_cast<size_t>(K) * N, 2u);
     memset((void*)h_C_cpu, 0, M * N * sizeof(float));
     memset((void*)h_C_gpu, 0, M * N * sizeof(float));
     host_timer.end("Host random init");
@@ -818,8 +739,8 @@ int main() {
     // 9. 结果比对（以 CPU 结果为基准）
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V0 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -858,8 +779,8 @@ int main() {
     // // 9. 结果比对（以 CPU 结果为基准）
     // printf("\n");
     // host_timer.begin();
-    // compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    // host_timer.end("compareMatrix");
+    // compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    // host_timer.end("compare_matrix");
 
     // printf("\n[cudaSgemm_V1 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
     //        cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -897,8 +818,8 @@ int main() {
     // 9. 结果比对（以 CPU 结果为基准）
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V2 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -940,8 +861,8 @@ int main() {
     // 9. 结果比对（以 CPU 结果为基准）
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V3 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -983,8 +904,8 @@ int main() {
     // 9. 结果比对（以 CPU 结果为基准）
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V4 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1025,8 +946,8 @@ int main() {
     // 9. 结果比对（以 CPU 结果为基准）
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V4_1 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1067,8 +988,8 @@ int main() {
     // // 结果比对（以 cuBLAS 结果为基准）
     // printf("\n");
     // host_timer.begin();
-    // compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    // host_timer.end("compareMatrix");
+    // compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    // host_timer.end("compare_matrix");
 
     // printf("\n[cudaSgemm_V5_0 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
     //        cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1109,8 +1030,8 @@ int main() {
     // 9. 结果比对（以 CPU 结果为基准）
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V5 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1147,8 +1068,8 @@ int main() {
 
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V5 BK=16 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1185,8 +1106,8 @@ int main() {
 
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V5 BK=32 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1223,8 +1144,8 @@ int main() {
 
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V7 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1264,8 +1185,8 @@ int main() {
 
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V8 BK=32 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1302,8 +1223,8 @@ int main() {
 
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N);
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N);
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_V9 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1338,8 +1259,8 @@ int main() {
 
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N, 5e-3);   // TF32 精度 ~1e-3
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N, 5e-3);   // TF32 精度 ~1e-3
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_T0 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),
@@ -1374,8 +1295,8 @@ int main() {
 
     printf("\n");
     host_timer.begin();
-    compareMatrix(h_C_cpu, h_C_gpu, M, N, 5e-3);   // TF32 精度 ~1e-3，用宽松容差
-    host_timer.end("compareMatrix");
+    compare_matrix(h_C_cpu, h_C_gpu, M, N, 5e-3);   // TF32 精度 ~1e-3，用宽松容差
+    host_timer.end("compare_matrix");
 
     printf("\n[cudaSgemm_T1 Summary] CPU: %.3f ms (%.2f GFLOP/s), GPU kernel: %.3f ms (%.2f GFLOP/s), speedup: %.2fx\n",
            cpu_ms, 2.0 * M * N * K / (cpu_ms * 1e6),

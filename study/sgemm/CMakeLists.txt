@@ -15,7 +15,7 @@ set_target_properties(sgemm_bench PROPERTIES
     CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
 )
 
-target_link_libraries(sgemm_bench PRIVATE CUDA::cudart CUDA::cublas)
+target_link_libraries(sgemm_bench PRIVATE study_utils CUDA::cudart CUDA::cublas)
 
 # Windows 下 cuBLAS 为动态链接，构建后自动拷贝 DLL 到可执行文件旁
 if(WIN32)

@@ -1,10 +1,14 @@
 // 最小可运行示例：SAXPY（y = a*x + y），用于验证 CUDA 工具链是否配置成功。
-// 你后续可以把这里的代码替换成自己的 SGEMM 实现。
+// 同时作为 utils 辅助函数（CUDA_CHECK、print_device_info）的最简使用示范。
 
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+
+#include "cuda_check.h"
+#include "bench_utils.h"
+using namespace cuda_utils;
 
 __global__ void saxpy_kernel(int n, float a, const float* x, float* y) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -14,12 +18,7 @@ __global__ void saxpy_kernel(int n, float a, const float* x, float* y) {
 }
 
 int main() {
-    // 打印设备信息
-    int device = 0;
-    cudaDeviceProp prop{};
-    cudaGetDevice(&device);
-    cudaGetDeviceProperties(&prop, device);
-    printf("GPU: %s (compute capability %d.%d)\n", prop.name, prop.major, prop.minor);
+    print_device_info();
 
     const int n = 1 << 20;               // 1M 个元素
     const size_t bytes = n * sizeof(float);
@@ -32,16 +31,17 @@ int main() {
     }
 
     float *dx = nullptr, *dy = nullptr;
-    cudaMalloc(&dx, bytes);
-    cudaMalloc(&dy, bytes);
-    cudaMemcpy(dx, hx, bytes, cudaMemcpyHostToDevice);
-    cudaMemcpy(dy, hy, bytes, cudaMemcpyHostToDevice);
+    CUDA_CHECK(cudaMalloc(&dx, bytes));
+    CUDA_CHECK(cudaMalloc(&dy, bytes));
+    CUDA_CHECK(cudaMemcpy(dx, hx, bytes, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(dy, hy, bytes, cudaMemcpyHostToDevice));
 
     const int threads = 256;
     const int blocks = (n + threads - 1) / threads;
     saxpy_kernel<<<blocks, threads>>>(n, 3.0f, dx, dy);
+    CUDA_CHECK(cudaGetLastError());
 
-    cudaMemcpy(hy, dy, bytes, cudaMemcpyDeviceToHost);
+    CUDA_CHECK(cudaMemcpy(hy, dy, bytes, cudaMemcpyDeviceToHost));
 
     // 校验：y = 3*1 + 2 = 5
     float max_err = 0.0f;
@@ -53,8 +53,8 @@ int main() {
         printf("CUDA toolchain OK!\n");
     }
 
-    cudaFree(dx);
-    cudaFree(dy);
+    CUDA_CHECK(cudaFree(dx));
+    CUDA_CHECK(cudaFree(dy));
     free(hx);
     free(hy);
     return 0;

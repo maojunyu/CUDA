@@ -15,4 +15,4 @@ set_target_properties(flash_attention_bench PROPERTIES
     CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
 )
 
-target_link_libraries(flash_attention_bench PRIVATE CUDA::cudart)
+target_link_libraries(flash_attention_bench PRIVATE study_utils CUDA::cudart)

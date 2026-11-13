@@ -15,15 +15,9 @@
 #include <cstdlib>
 #include <vector>
 
-#define CUDA_CHECK(expr)                                                       \
-    do {                                                                       \
-        cudaError_t err_ = (expr);                                             \
-        if (err_ != cudaSuccess) {                                             \
-            std::fprintf(stderr, "%s:%d CUDA error: %s\n", __FILE__, __LINE__,  \
-                         cudaGetErrorString(err_));                            \
-            std::exit(EXIT_FAILURE);                                           \
-        }                                                                      \
-    } while (0)
+#include "cuda_check.h"
+#include "bench_utils.h"
+using namespace cuda_utils;
 
 namespace {
 
@@ -241,21 +235,6 @@ void attention_reference(const float* Q, const float* K, const float* V, float* 
             }
         }
     }
-}
-
-void fill_random(std::vector<float>& v, unsigned seed) {
-    std::srand(seed);
-    for (float& x : v) {
-        x = (static_cast<float>(std::rand()) / RAND_MAX) * 2.0f - 1.0f;
-    }
-}
-
-float max_abs_diff(const std::vector<float>& a, const std::vector<float>& b) {
-    float err = 0.0f;
-    for (size_t i = 0; i < a.size(); ++i) {
-        err = std::fmax(err, std::fabs(a[i] - b[i]));
-    }
-    return err;
 }
 
 }  // namespace
