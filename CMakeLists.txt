@@ -19,5 +19,9 @@ message(STATUS "CUDA arch     : ${CMAKE_CUDA_ARCHITECTURES}")
 # 项目分两块：
 #   ① ops/   算子优化库（编译为 DLL，对外发布，只放各算子最优版本）
 #   ② study/ 算子学习区（每个算子一个目录，保留所有实验版本 + 基准测试）
+option(CUDA_OPS_BUILD_STUDY "Build the study/ learning benchmarks" ON)
+
 add_subdirectory(ops)
-add_subdirectory(study)
+if(CUDA_OPS_BUILD_STUDY)
+    add_subdirectory(study)
+endif()
