@@ -1,13 +1,4 @@
-// ReLU（LeetGPU Easy）
-// 对 float32 向量逐元素做 ReLU：output[i] = max(0, input[i])。
-// 纯 elementwise、memory-bound 算子：总访存固定 2*N*4 字节（读 input + 写 output），
-// 优化目标只有一个——把有效带宽打满（参考 ReverseArray / 01_ElementWise）。
-//
-// 版本演进：
-//   V0 标量          1 线程 1 元素，fmaxf 无分支       （基线）
-//   V1 float4        1 线程 4 元素，向量化 + fmaxf     （当前最优，被 solve() 采用）
-//   V2 float4 + 粗化 1 线程一次搬 4 个 float4          （堆 MLP，但寄存器压力↑）
-//   V3 float4 + 流式 __ldcs/__stcs 缓存流式            （数据无复用，驱逐优先）
+// ReLU
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <functional>
@@ -170,9 +161,11 @@ int main() {
     const int n4 = N / 4;
     const size_t total_bytes = 2ull * N * sizeof(float);   // 读 input + 写 output
 
-    // 统一跑分框架：time_avg_ms 跑 10 次取平均（output 每次结果确定），再拷回校验。
+    // 统一跑分框架：先预热几次让 GPU 进入稳定频率，再 time_avg_ms 取平均，最后拷回校验。
     auto run_bench = [&](const char* name, std::function<void()> launch_once) {
-        const float ms = time_avg_ms(launch_once, 10);
+        for (int w = 0; w < 5; ++w) launch_once();   // 预热
+        CUDA_CHECK(cudaDeviceSynchronize());
+        const float ms = time_avg_ms(launch_once, 20);
         launch_once();
         CUDA_CHECK(cudaDeviceSynchronize());
         CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, bytes, cudaMemcpyDeviceToHost));
