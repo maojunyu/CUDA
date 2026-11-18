@@ -9,3 +9,4 @@ add_subdirectory(00_toolchain)      # 工具链冒烟测试（SAXPY）
 add_subdirectory(01_ElementWise)    # 逐元素操作
 add_subdirectory(sgemm)             # SGEMM 学习：V0~V9 + Tensor Core T0/T1
 add_subdirectory(flash_attention)   # FlashAttention 学习
+add_subdirectory(reduce)           # 归约学习：V0~V6（原子/树归约/shuffle/coarsening）
