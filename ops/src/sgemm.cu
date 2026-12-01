@@ -7,7 +7,7 @@
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 
-#include "cuda_ops/sgemm.h"
+#include "cuda_ops/cuda_ops.h"
 
 // ============ V7: 双缓冲（寄存器预取，BK=8 专用）============
 // 要求：M、N 为 BM=128 的倍数，K 为 BK=8 的倍数。

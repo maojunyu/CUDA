@@ -8,7 +8,7 @@
 #include <cuda_runtime.h>
 #include <cmath>
 
-#include "cuda_ops/flash_attention.h"
+#include "cuda_ops/cuda_ops.h"
 
 namespace {
 

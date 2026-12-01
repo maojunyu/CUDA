@@ -20,6 +20,31 @@ extern "C" {
 // 库版本字符串，例如 "0.1.0"。
 CUDA_OPS_API const char* cuda_ops_version(void);
 
+// RMSNorm（按行归一化）：对每一行 r 独立计算
+//   scale[r] = 1 / sqrt(mean(x[r,:]^2) + eps)
+//   y[r,c]   = x[r,c] * scale[r] * w[c]
+// x、y 为 [rows, cols] 行主序，w 为 [cols]（所有行共享）。
+// 返回 0 表示成功，非 0 为 cudaError_t。
+CUDA_OPS_API int cuda_ops_rmsnorm(
+    const float* d_x, const float* d_w, float* d_y,
+    int rows, int cols, float eps, void* stream);
+
+// GEMV（矩阵 × 向量）：y[M] = W[M×K] · x[K]，W 行主序。
+// 返回 0 表示成功，非 0 为 cudaError_t。
+CUDA_OPS_API int cuda_ops_gemv(
+    const float* d_W, const float* d_x, float* d_y,
+    int M, int K, void* stream);
+
+CUDA_OPS_API int cuda_ops_flash_attention_fwd(
+    const float* d_Q, const float* d_K, const float* d_V, float* d_O,
+    int batch, int heads, int seq_len, int head_dim,
+    float softmax_scale, int causal,
+    void* stream);
+
+CUDA_OPS_API int cuda_ops_sgemm(
+    const float* d_A, const float* d_B, float* d_C,
+    int M, int N, int K,
+    void* stream);
 #ifdef __cplusplus
 }
 #endif
