@@ -2,15 +2,17 @@
 // 用法：构建后运行 build/<preset>/ops/tests/<config>/test_ops.exe
 
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include "cuda_ops/cuda_ops.h"
-#include "cuda_ops/sgemm.h"
-#include "cuda_ops/flash_attention.h"
 
 #define CUDA_CHECK(expr)                                                       \
     do {                                                                       \
@@ -49,9 +51,9 @@ static bool test_sgemm() {
     fill_random(hB, 2u);
 
     float *dA = nullptr, *dB = nullptr, *dC = nullptr;
-    CUDA_CHECK(cudaMalloc(&dA, hA.size() * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&dB, hB.size() * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&dC, hC.size() * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dA), hA.size() * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dB), hB.size() * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dC), hC.size() * sizeof(float)));
     CUDA_CHECK(cudaMemcpy(dA, hA.data(), hA.size() * sizeof(float), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(dB, hB.data(), hB.size() * sizeof(float), cudaMemcpyHostToDevice));
 
@@ -74,6 +76,201 @@ static bool test_sgemm() {
     std::printf("SGEMM          status=%d  max_err=%.6g  -> %s\n",
                 st, max_err, pass ? "PASS" : "FAIL");
     return pass;
+}
+
+// ---------- RMSNorm ----------
+static void cpu_rmsnorm(const float* x, const float* w, float* y,
+                        int rows, int cols, float eps) {
+    for (int r = 0; r < rows; ++r) {
+        double ss = 0.0;
+        for (int c = 0; c < cols; ++c) {
+            ss += static_cast<double>(x[(size_t)r * cols + c]) * x[(size_t)r * cols + c];
+        }
+        const float scale = 1.0f / std::sqrt(static_cast<float>(ss / cols) + eps);
+        for (int c = 0; c < cols; ++c) {
+            y[(size_t)r * cols + c] = x[(size_t)r * cols + c] * scale * w[c];
+        }
+    }
+}
+
+static bool test_rmsnorm() {
+    const float eps = 1e-5f;
+    struct Case { int rows, cols; };
+    const Case cases[] = {
+        {3, 256},    // float4 向量化路径
+        {2, 130},    // 标量回退路径（cols%4 != 0）
+        {1, 4096},   // mini_llama hidden dim 典型规模
+    };
+
+    bool ok = true;
+    for (const Case& c : cases) {
+        const size_t elems = static_cast<size_t>(c.rows) * c.cols;
+        std::vector<float> hx(elems), hw(c.cols), hy(elems), hRef(elems);
+        fill_random(hx, 7u);
+        fill_random(hw, 9u);
+
+        float *dx = nullptr, *dw = nullptr, *dy = nullptr;
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dx), hx.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dw), hw.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dy), hy.size() * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dw, hw.data(), hw.size() * sizeof(float), cudaMemcpyHostToDevice));
+
+        const int st = cuda_ops_rmsnorm(dx, dw, dy, c.rows, c.cols, eps, nullptr);
+        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaMemcpy(hy.data(), dy, hy.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+        cpu_rmsnorm(hx.data(), hw.data(), hRef.data(), c.rows, c.cols, eps);
+
+        float max_err = 0.0f;
+        for (size_t i = 0; i < hy.size(); ++i) {
+            max_err = std::fmax(max_err, std::fabs(hy[i] - hRef[i]));
+        }
+
+        CUDA_CHECK(cudaFree(dx));
+        CUDA_CHECK(cudaFree(dw));
+        CUDA_CHECK(cudaFree(dy));
+
+        const bool pass = (st == 0) && (max_err < 1e-4f);
+        ok = ok && pass;
+        std::printf("RMSNorm [%d x %d] status=%d  max_err=%.6g  -> %s\n",
+                    c.rows, c.cols, st, max_err, pass ? "PASS" : "FAIL");
+    }
+    return ok;
+}
+
+// ---------- GEMV ----------
+static void cpu_gemv(const float* W, const float* x, float* y, int M, int K) {
+    for (int i = 0; i < M; ++i) {
+        float s = 0.0f;
+        for (int k = 0; k < K; ++k) {
+            s += W[static_cast<size_t>(i) * K + k] * x[k];
+        }
+        y[i] = s;
+    }
+}
+
+static bool test_gemv() {
+    struct Case { int M, K; };
+    const Case cases[] = {
+        {256, 256},     // float4 路径（K%4 == 0）
+        {130, 95},      // 标量回退路径（K%4 != 0）
+        {4096, 4096},   // mini_llama hidden 投影规模
+    };
+
+    bool ok = true;
+    for (const Case& c : cases) {
+        const size_t n_w = static_cast<size_t>(c.M) * c.K;
+        std::vector<float> hW(n_w), hx(c.K), hy(c.M), hRef(c.M);
+        fill_random(hW, 5u);
+        fill_random(hx, 7u);
+
+        float *dW = nullptr, *dx = nullptr, *dy = nullptr;
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dW), hW.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dx), hx.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dy), hy.size() * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(dW, hW.data(), hW.size() * sizeof(float), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice));
+
+        const int st = cuda_ops_gemv(dW, dx, dy, c.M, c.K, nullptr);
+        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaMemcpy(hy.data(), dy, hy.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+        cpu_gemv(hW.data(), hx.data(), hRef.data(), c.M, c.K);
+
+        float max_err = 0.0f;
+        for (size_t i = 0; i < hy.size(); ++i) {
+            max_err = std::fmax(max_err, std::fabs(hy[i] - hRef[i]));
+        }
+
+        CUDA_CHECK(cudaFree(dW));
+        CUDA_CHECK(cudaFree(dx));
+        CUDA_CHECK(cudaFree(dy));
+
+        const bool pass = (st == 0) && (max_err < 1e-4f);
+        ok = ok && pass;
+        std::printf("GEMV [%d x %d] status=%d  max_err=%.6g  -> %s\n",
+                    c.M, c.K, st, max_err, pass ? "PASS" : "FAIL");
+    }
+    return ok;
+}
+
+// ---------- GEMV Q8_0 ----------
+static void quantize_q80_host(const float* W, int M, int K, std::vector<uint8_t>& out) {
+    constexpr int kBlock = 32;
+    constexpr int kBlockBytes = 34;
+    const int nblocks = (K + kBlock - 1) / kBlock;
+    out.assign(static_cast<size_t>(M) * nblocks * kBlockBytes, 0);
+    for (int i = 0; i < M; ++i) {
+        for (int b = 0; b < nblocks; ++b) {
+            const int base = b * kBlock;
+            const int len = std::min(kBlock, K - base);
+            float max_abs = 0.0f;
+            for (int k = base; k < base + len; ++k) {
+                max_abs = std::fmax(max_abs, std::fabs(W[static_cast<size_t>(i) * K + k]));
+            }
+            uint8_t* blk = out.data() + (static_cast<size_t>(i) * nblocks + b) * kBlockBytes;
+            if (max_abs > 0.0f) {
+                const float d = max_abs / 127.0f;
+                const uint16_t dbits = __half_as_ushort(__float2half_rn(d));
+                std::memcpy(blk, &dbits, sizeof(dbits));
+                for (int k = base; k < base + len; ++k) {
+                    int q = static_cast<int>(
+                        std::lround(W[static_cast<size_t>(i) * K + k] / max_abs * 127.0f));
+                    q = std::max(-127, std::min(127, q));
+                    blk[2 + (k - base)] = static_cast<uint8_t>(static_cast<int8_t>(q));
+                }
+            }
+        }
+    }
+}
+
+static bool test_gemv_q80() {
+    struct Case { int M, K; };
+    const Case cases[] = {
+        {256, 256},     // K%32 == 0
+        {130, 95},      // K%32 != 0（尾块）
+        {4096, 4096},   // mini_llama hidden 投影规模
+    };
+
+    bool ok = true;
+    for (const Case& c : cases) {
+        const size_t n_w = static_cast<size_t>(c.M) * c.K;
+        std::vector<float> hW(n_w), hx(c.K), hy(c.M), hRef(c.M);
+        fill_random(hW, 5u);
+        fill_random(hx, 7u);
+        cpu_gemv(hW.data(), hx.data(), hRef.data(), c.M, c.K);   // 参考用 F32 原权重
+
+        std::vector<uint8_t> qbytes;
+        quantize_q80_host(hW.data(), c.M, c.K, qbytes);
+
+        float *dWq = nullptr, *dx = nullptr, *dy = nullptr;
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dWq), qbytes.size()));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dx), hx.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dy), hy.size() * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(dWq, qbytes.data(), qbytes.size(), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice));
+
+        const int st = cuda_ops_gemv_q80(dWq, dx, dy, c.M, c.K, nullptr);
+        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaMemcpy(hy.data(), dy, hy.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+        float max_err = 0.0f;
+        for (size_t i = 0; i < hy.size(); ++i) {
+            max_err = std::fmax(max_err, std::fabs(hy[i] - hRef[i]));
+        }
+
+        CUDA_CHECK(cudaFree(dWq));
+        CUDA_CHECK(cudaFree(dx));
+        CUDA_CHECK(cudaFree(dy));
+
+        // 误差来自 int8 量化（累加后通常 < 0.2）
+        const bool pass = (st == 0) && (max_err < 2e-1f);
+        ok = ok && pass;
+        std::printf("GEMV_Q80 [%d x %d] status=%d  max_err=%.6g  -> %s\n",
+                    c.M, c.K, st, max_err, pass ? "PASS" : "FAIL");
+    }
+    return ok;
 }
 
 // ---------- FlashAttention ----------
@@ -133,10 +330,10 @@ static bool test_flash_attention() {
     fill_random(hV, 33u);
 
     float *dQ = nullptr, *dK = nullptr, *dV = nullptr, *dO = nullptr;
-    CUDA_CHECK(cudaMalloc(&dQ, elems * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&dK, elems * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&dV, elems * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&dO, elems * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dQ), elems * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dK), elems * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dV), elems * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dO), elems * sizeof(float)));
     CUDA_CHECK(cudaMemcpy(dQ, hQ.data(), elems * sizeof(float), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(dK, hK.data(), elems * sizeof(float), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(dV, hV.data(), elems * sizeof(float), cudaMemcpyHostToDevice));
@@ -178,9 +375,12 @@ int main() {
     std::printf("cuda_ops version: %s\n\n", cuda_ops_version());
 
     const bool ok_sgemm = test_sgemm();
+    const bool ok_gemv = test_gemv();
+    const bool ok_gemv_q80 = test_gemv_q80();
+    const bool ok_rmsnorm = test_rmsnorm();
     const bool ok_fa = test_flash_attention();
 
-    const bool ok = ok_sgemm && ok_fa;
+    const bool ok = ok_sgemm && ok_gemv && ok_gemv_q80 && ok_rmsnorm && ok_fa;
     std::printf("\n%s\n", ok ? "cuda_ops DLL OK!" : "cuda_ops DLL FAILED!");
     return ok ? 0 : 1;
 }

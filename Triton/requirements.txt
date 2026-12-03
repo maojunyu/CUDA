@@ -1,0 +1,4 @@
+# Triton 学习环境依赖（在 WSL2 里用 uv/pip 安装）
+torch>=2.15
+triton>=3.9
+numpy>=2.0

@@ -97,3 +97,33 @@ MSVC 默认按 GBK（代码页 936）读取源码，中文注释会报 `C4819` �
 ### DLL 部署注意
 `cuda_ops.dll` 静态链接了 CUDA 运行时（不依赖 `cudart64_*.dll`），
 但 **cuBLAS 仍是动态链接**，部署到推理运行时需一并带上 `cublas64_*.dll`。
+
+## 在 WSL2 里构建（Linux）
+
+本项目的 CUDA 工具链在 WSL2 里通过 pip 安装（`nvidia-cuda-nvcc`，位于 Triton 虚拟环境），
+无需 sudo、无需完整 toolkit。已配好 `linux-wsl-cuda` 预设。
+
+```bash
+# 进入 WSL2（开始菜单 → Ubuntu），然后：
+cd /mnt/e/AI_Infra/CUDA
+cmake --preset linux-wsl-cuda                          # 配置
+cmake --build --preset linux-wsl-cuda-release -j 8     # 构建
+```
+
+运行前需要指定 CUDA 运行库（cuBLAS 是动态链接）：
+
+```bash
+cd /mnt/e/AI_Infra/CUDA/build/linux-wsl-cuda
+export LD_LIBRARY_PATH="/home/administrator/.venvs/triton/lib/python3.13/site-packages/nvidia/cu13/lib:$PWD/lib:/usr/lib/wsl/lib"
+./ops/tests/test_ops                 # 算子库冒烟测试
+./study/sgemm/sgemm_bench           # SGEMM 基准
+./study/flash_attention/flash_attention_bench
+```
+
+> 顶层 `E:/AI_Infra`（mini_llama + CUDA 聚合工程）同样可用 `cmake --preset linux-wsl-cuda` 在 WSL2 里整体构建，`ctest --preset linux-wsl-release-tests` 跑测试。
+
+### Windows ↔ WSL2 两个预设的关系
+- `windows-msvc-cuda`：Windows 原生（VS 2026 + MSVC + CUDA 13.5），产物 `.dll/.exe`
+- `linux-wsl-cuda`：WSL2（Unix Makefiles + gcc + pip 版 CUDA 13.5），产物 `.so/可执行文件`
+
+两套产物互不影响，各自在 `build/<preset>/` 下。注意：在 WSL2 里**不要在 `/mnt/e` 上用 Windows 的 nvcc**（跑不了），用上面的 Linux 预设即可。

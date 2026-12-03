@@ -28,7 +28,9 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "cuda_check.h"
 #include "CudaTimeHelper.h"
@@ -63,7 +65,39 @@ void cpu_softmax(const float* input, float* output, int N) {
 
 // ---------------------------------------------------------------------------
 // float 版 atomicMax：CUDA 没有内置 float 的 atomicMax，用 atomicCAS 循环实现。
+//  atomicCAS(address, compare, val)原子地执行： 
+// old = *address;            // 1. 读取地址处的当前值 (old)
+// if (old == compare) {      // 2. 比较：当前值是否等于预期值 (compare)
+//     *address = val;        // 3. 相等则替换为新值 (val)
+// }
+// return old;                // 4. 返回操作前的旧值
+//   如果地址里的值，还是我之前读到的那个 compare，
+//        说明「从我读到现在，没人动过它」→ 可以放心写入 val
+//    否则
+//        说明「有人抢先改了」→ 不写，返回真实值让我重新算
 // ---------------------------------------------------------------------------
+// ：A、B 各自带 block 内 max 来抢
+
+//  设初始 *max_out = -inf，A 带 5.0，B 带 7.0。
+
+//  ### 时序①：B 在 A 写之前就读了旧值（最典型、最需要循环的情况）
+
+//  ```
+//    A: old = -inf（读）
+//    B: old = -inf（读）            ← B 读到了过期的 -inf
+
+//    A: 第1轮 assumed=-inf
+//       CAS(addr, -inf, max(5,-inf)=5)  → 地址里还是 -inf，成功！写入 5，返回 -inf
+//       判断：assumed(-inf) == old(-inf) → 退出循环，A 完事。  此时 *addr = 5
+
+//    B: 第1轮 assumed=-inf
+//       CAS(addr, -inf, max(7,-inf)=7)  → 地址里已经是 5 了！≠ -inf，失败，不写，返回 5
+//       判断：assumed(-inf) != old(5)   → 继续循环！          ← 循环在这时起作用了
+
+//    B: 第2轮 assumed=5（失败时拿回来的新值）
+//       CAS(addr, 5, max(7,5)=7)        → 地址里是 5，成功！写入 7，返回 5
+//       判断：assumed(5) == old(5)      → 退出，B 完事。      最终 *addr = 7 
+//  ```
 __device__ __forceinline__ void atomicMaxFloat(float* addr, float value) {
     int* addr_as_int = reinterpret_cast<int*>(addr);
     int old = *addr_as_int;
@@ -179,8 +213,10 @@ __global__ void softmax_v0(const float* __restrict__ input, float* __restrict__ 
 // main
 // ---------------------------------------------------------------------------
 int main() {
+#ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+#endif
     print_device_info();
 
     // ========================= 正确性验证 =========================

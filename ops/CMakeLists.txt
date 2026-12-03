@@ -8,6 +8,7 @@ add_library(cuda_ops SHARED
     src/flash_attention.cu
     src/rmsnorm.cu
     src/gemv.cu
+    src/gemv_q80.cu
 )
 
 # 构建库时导出符号（dllimport/dllexport 见 include/cuda_ops/cuda_ops.h）

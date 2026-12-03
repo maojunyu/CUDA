@@ -19,6 +19,20 @@
       "cacheVariables": {
         "CMAKE_CUDA_ARCHITECTURES": "120"
       }
+    },
+    {
+      "name": "linux-wsl-cuda",
+      "displayName": "Linux WSL + CUDA 13.5 (pip)",
+      "description": "Unix Makefiles + g++ + pip 安装的 CUDA 13.5 nvcc，目标 sm_120。用于在 WSL2 里构建。",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CUDA_ARCHITECTURES": "120",
+        "CMAKE_CUDA_COMPILER": "/home/administrator/.venvs/triton/lib/python3.13/site-packages/nvidia/cu13/bin/nvcc",
+        "CMAKE_CUDA_HOST_COMPILER": "/usr/bin/g++",
+        "CUDAToolkit_ROOT": "/home/administrator/.venvs/triton/lib/python3.13/site-packages/nvidia/cu13"
+      }
     }
   ],
   "buildPresets": [
@@ -33,6 +47,11 @@
       "displayName": "Debug",
       "configurePreset": "windows-msvc-cuda",
       "configuration": "Debug"
+    },
+    {
+      "name": "linux-wsl-cuda-release",
+      "displayName": "Release",
+      "configurePreset": "linux-wsl-cuda"
     }
   ]
 }

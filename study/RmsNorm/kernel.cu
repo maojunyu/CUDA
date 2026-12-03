@@ -27,7 +27,9 @@
 #include <cstdio>
 #include <functional>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include "cuda_check.h"
 #include "CudaTimeHelper.h"
 #include "bench_utils.h"
@@ -232,8 +234,10 @@ int grid_for(int n) {
 }
 
 int main() {
+#ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+#endif
     print_device_info();
 
     // =========================================================================

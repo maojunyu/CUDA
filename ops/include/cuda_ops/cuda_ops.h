@@ -35,6 +35,14 @@ CUDA_OPS_API int cuda_ops_gemv(
     const float* d_W, const float* d_x, float* d_y,
     int M, int K, void* stream);
 
+// GEMV（Q8_0 量化权重）：y[M] = W[M×K] · x[K]。
+// d_W 为 Q8_0 block 序列（每 block 34 字节 = 2B FP16 scale + 32×int8），
+// 按行连续排布，共 M * ceil(K/32) 个 block。
+// 返回 0 表示成功，非 0 为 cudaError_t。
+CUDA_OPS_API int cuda_ops_gemv_q80(
+    const void* d_W, const float* d_x, float* d_y,
+    int M, int K, void* stream);
+
 CUDA_OPS_API int cuda_ops_flash_attention_fwd(
     const float* d_Q, const float* d_K, const float* d_V, float* d_O,
     int batch, int heads, int seq_len, int head_dim,

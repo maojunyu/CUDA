@@ -1,0 +1,6 @@
+# Python
+__pycache__/
+*.pyc
+
+# Triton 编译缓存（默认在 ~/.triton，这里兜底）
+.triton/

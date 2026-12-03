@@ -5,11 +5,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include "cuda_check.h"
 #include "CudaTimeHelper.h"
@@ -177,8 +180,10 @@ __global__ void gemv_q80(const uint8_t* __restrict__ W, const float* __restrict_
 }
 
 int main() {
+#ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
+#endif
     print_device_info();
 
 
@@ -250,12 +255,14 @@ int main() {
                 std::printf("  [Q8_0      M=%4d K=%4d] max_abs_diff = %.6g  %s\n",
                             M, K, err3, err3 < 2e-1f ? "PASS" : "FAIL");
 
+#if 0  // TODO: gemv_q80_v2（packed Q8_0）kernel 尚未定义，写完 v2 后恢复这段
                 gemv_q80_v2<<<grid_w, block>>>(dWq, dx, dy, M, K);
                 CUDA_CHECK(cudaDeviceSynchronize());
                 CUDA_CHECK(cudaMemcpy(hy.data(), dy, M * sizeof(float), cudaMemcpyDeviceToHost));
                 const float err4 = max_abs_diff(hy, href);
                 std::printf("  [Q8_0 v2   M=%4d K=%4d] max_abs_diff = %.6g  %s\n",
                             M, K, err4, err4 < 2e-1f ? "PASS" : "FAIL");
+#endif
                 CUDA_CHECK(cudaFree(dWq));
             }
 
@@ -323,8 +330,10 @@ int main() {
                 const float ms3 = time_avg_ms([&] { gemv_q80<<<grid_w, block>>>(dWq, dx, dy, M, K); }, 20);
                 print_bandwidth("V3 Q8_0 dequant", q80_bytes, ms3, kPeakGbps);
 
+#if 0  // TODO: gemv_q80_v2 未实现
                 const float ms4 = time_avg_ms([&] { gemv_q80_v2<<<grid_w, block>>>(dWq, dx, dy, M, K); }, 20);
                 print_bandwidth("V3.5 Q8_0 packed", q80_bytes, ms4, kPeakGbps);
+#endif
                 CUDA_CHECK(cudaFree(dWq));
             }
 
