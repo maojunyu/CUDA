@@ -10,8 +10,18 @@ if(MSVC)
     target_compile_options(softmax_bench PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
         $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>
+        # CCCL 头（cooperative_groups.h 引入）要求 MSVC 用符合标准的预处理器
+        $<$<COMPILE_LANGUAGE:CXX>:/Zc:preprocessor>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>
     )
 endif()
+
+# cooperative_groups.h 会拉入 CCCL 头，CCCL 会严格校验「编译器版本 == CUDART 版本」。
+# 当前 WSL 环境里 nvcc 是 13.5、而 torch 依赖链的 CRT 头是 13.2，会误报 incompatible。
+# 用 NVIDIA 官方提供的开关跳过这个版本一致性检查（grid.sync 不受影响）。
+target_compile_options(softmax_bench PRIVATE
+    $<$<COMPILE_LANGUAGE:CUDA>:-DCCCL_DISABLE_CTK_COMPATIBILITY_CHECK>
+)
 
 set_target_properties(softmax_bench PROPERTIES
     CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"

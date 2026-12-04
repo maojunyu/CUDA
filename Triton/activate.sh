@@ -13,6 +13,11 @@ export PATH="/home/administrator/.local/bin:$PATH"
 # 保持 Triton 3.9 的默认浮点融合行为，避免每次运行的提示噪声
 export TRITON_DEFAULT_FP_FUSION=1
 
+# CUDA 运行时库（pip 装的 nvidia-cu13 包，跑 study/ 下的 CUDA 二进制需要）
+CUDA_LIB="$VENV/lib/python3.13/site-packages/nvidia/cu13/lib"
+export LD_LIBRARY_PATH="$CUDA_LIB:${LD_LIBRARY_PATH:-}"
+export CUDA_HOME="$VENV/lib/python3.13/site-packages/nvidia/cu13"
+
 python - <<'PY'
 import torch, triton
 print(f"✅ 环境已激活  torch={torch.__version__}  triton={triton.__version__}  cuda={torch.cuda.is_available()}")
