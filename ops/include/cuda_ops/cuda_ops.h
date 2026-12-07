@@ -53,6 +53,12 @@ CUDA_OPS_API int cuda_ops_sgemm(
     const float* d_A, const float* d_B, float* d_C,
     int M, int N, int K,
     void* stream);
+
+// Softmax（1D）：y[i] = exp(x[i] - m) / Σ_j exp(x[j] - m)，m = max_j x[j]。
+// 小规模自动走 cooperative 单 kernel（V3），大规模走 float4 向量化（V4）。
+// 返回 0 表示成功，非 0 为 cudaError_t。
+CUDA_OPS_API int cuda_ops_softmax(
+    const float* d_x, float* d_y, int N, void* stream);
 #ifdef __cplusplus
 }
 #endif

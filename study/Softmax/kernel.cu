@@ -122,13 +122,12 @@ __global__ void GetMax(const float* __restrict__ input, float* __restrict__ max_
 
     // ① 每线程 grid-stride 求部分 max
     float local_max = -INFINITY;
-    for (int i = idx; i < N; i += step) {
-        local_max = fmaxf(local_max, input[i]);
-    }
-    shared_max[tid] = local_max;
-    __syncthreads();
-
-    // ② 树归约到 32 个部分和（注意 if(tid < s) 防止越界）
+    if (idx < N)
+    {
+        local_max = fmaxf(local_max, input[idx]);
+        shared_max[tid] = local_max;
+        __syncthreads();
+        // ② 树归约到 32 个部分和（注意 if(tid < s) 防止越界）
     for (int s = BLOCK_SIZE / 2; s >= 32; s >>= 1) {
         if (tid < s) {
             shared_max[tid] = fmaxf(shared_max[tid], shared_max[tid + s]);
@@ -147,6 +146,9 @@ __global__ void GetMax(const float* __restrict__ input, float* __restrict__ max_
             atomicMaxFloat(max_out, v);
         }
     }
+    }
+
+    
 }
 
 // ---------------------------------------------------------------------------
@@ -163,33 +165,40 @@ __global__ void GetSum(const float* __restrict__ input, const float* __restrict_
     // 广播读全局 max
     const float mx = *max_out;
 
-    // ① 每线程 grid-stride 求部分 sum
-    float local_sum = 0.0f;
-    for (int i = idx; i < N; i += step) {
-        local_sum += expf(input[i] - mx);
-    }
-    shared_sum[tid] = local_sum;
-    __syncthreads();
+    if (idx < N)
+    {
 
-    // ② 树归约到 32 个部分和
-    for (int s = BLOCK_SIZE / 2; s >= 32; s >>= 1) {
-        if (tid < s) {
-            shared_sum[tid] += shared_sum[tid + s];
-        }
+        float local_sum = expf(input[idx] - mx);
+        shared_sum[tid] = local_sum;
         __syncthreads();
-    }
 
-    // ③ warp 0 用 shuffle 归约 32 个部分和
-    if (tid < 32) {
-        float v = shared_sum[tid];
-        #pragma unroll
-        for (int offset = 16; offset > 0; offset >>= 1) {
-            v += __shfl_down_sync(0xffffffffu, v, offset);
+        // ② 树归约到 32 个部分和
+        for (int s = BLOCK_SIZE / 2; s >= 32; s >>= 1)
+        {
+            if (tid < s)
+            {
+                shared_sum[tid] += shared_sum[tid + s];
+            }
+            __syncthreads();
         }
-        if (tid == 0) {
-            atomicAdd(sum_out, v);
+
+        // ③ warp 0 用 shuffle 归约 32 个部分和
+        if (tid < 32)
+        {
+            float v = shared_sum[tid];
+            #pragma unroll
+            for (int offset = 16; offset > 0; offset >>= 1)
+            {
+                v += __shfl_down_sync(0xffffffffu, v, offset);
+            }
+            if (tid == 0)
+            {
+                atomicAdd(sum_out, v);
+            }
         }
     }
+    
+    
 }
 
 // ---------------------------------------------------------------------------
@@ -204,9 +213,9 @@ __global__ void softmax_v0(const float* __restrict__ input, float* __restrict__ 
     // 只算一次 1/sum（和 RmsNorm 一样，逐元素用乘法而不是除法）
     const float mx = *max_out;
     const float inv_sum = 1.0f / *sum_out;
-
-    for (int i = idx; i < N; i += step) {
-        output[i] = expf(input[i] - mx) * inv_sum;
+    if (idx < N)
+    {
+        output[idx] = expf(input[idx] - mx) * inv_sum;
     }
 }
 
@@ -243,34 +252,40 @@ __global__ void GetMaxSum(const float* __restrict__ input,
     __shared__ float sm[BLOCK_SIZE];   // 每线程的 running max
     __shared__ float sl[BLOCK_SIZE];   // 每线程的 running sum
 
-    //每线程 grid-stride 在线归约
-    float m = -INFINITY, l = 0.0f;
-    for (int i = idx; i < N; i += step) {
-        const float x = input[i];
+    if (idx < N)
+    {
+        float m = -INFINITY, l = 0.0f;
+
+        const float x = input[idx];
         const float m_new = fmaxf(m, x);
         l = l * online_alpha(m, m_new) + expf(x - m_new);
         m = m_new;
-    }
-    sm[tid] = m;
-    sl[tid] = l;
-    __syncthreads();
-
-    //block内warp归约：两两合并 (m,l) 对（带 rescale）
-    for (int s = BLOCK_SIZE / 2; s > 0; s >>= 1) {
-        if (tid < s) {
-            const float m1 = sm[tid], l1 = sl[tid];
-            const float m2 = sm[tid + s], l2 = sl[tid + s];
-            const float m_new = fmaxf(m1, m2);
-            sm[tid] = m_new;
-            sl[tid] = l1 * online_alpha(m1, m_new) + l2 * online_alpha(m2, m_new);
-        }
+        sm[tid] = m;
+        sl[tid] = l;
         __syncthreads();
-    }
 
-    if (tid == 0) {
-        block_m[blockIdx.x] = sm[0];
-        block_l[blockIdx.x] = sl[0];
+        // block内warp归约：两两合并 (m,l) 对（带 rescale）
+        for (int s = BLOCK_SIZE / 2; s > 0; s >>= 1)
+        {
+            if (tid < s)
+            {
+                const float m1 = sm[tid], l1 = sl[tid];
+                const float m2 = sm[tid + s], l2 = sl[tid + s];
+                const float m_new = fmaxf(m1, m2);
+                sm[tid] = m_new;
+                sl[tid] = l1 * online_alpha(m1, m_new) + l2 * online_alpha(m2, m_new);
+            }
+            __syncthreads();
+        }
+
+        if (tid == 0)
+        {
+            block_m[blockIdx.x] = sm[0];
+            block_l[blockIdx.x] = sl[0];
+        }
     }
+    
+    
 }
 
 // 单 block 把所有 block 的 (m,l) 对合并成全局 (m, l)（数据量极小，可忽略）
@@ -338,64 +353,78 @@ __global__ void SoftmaxFusedReduce(const float* __restrict__ input,
     __shared__ bool is_last_block;
 
     // ① 每线程 grid-stride 在线归约（同 V1）
-    float m = -INFINITY, l = 0.0f;
-    for (int i = idx; i < N; i += step) {
-        const float x = input[i];
+    if (idx < N)
+    {
+        float m = -INFINITY, l = 0.0f;
+
+        const float x = input[idx];
         const float m_new = fmaxf(m, x);
         l = l * online_alpha(m, m_new) + expf(x - m_new);
         m = m_new;
-    }
-    sm[tid] = m; sl[tid] = l;
-    __syncthreads();
+        sm[tid] = m;
+        sl[tid] = l;
+        __syncthreads();
 
-    // ② 树归约合并块内 (m,l)
-    for (int s = BLOCK_SIZE / 2; s > 0; s >>= 1) {
-        if (tid < s) {
-            const float m1 = sm[tid], l1 = sl[tid];
-            const float m2 = sm[tid + s], l2 = sl[tid + s];
-            const float m_new = fmaxf(m1, m2);
-            sm[tid] = m_new;
-            sl[tid] = l1 * online_alpha(m1, m_new) + l2 * online_alpha(m2, m_new);
+        // ② 树归约合并块内 (m,l)
+        for (int s = BLOCK_SIZE / 2; s > 0; s >>= 1)
+        {
+            if (tid < s)
+            {
+                const float m1 = sm[tid], l1 = sl[tid];
+                const float m2 = sm[tid + s], l2 = sl[tid + s];
+                const float m_new = fmaxf(m1, m2);
+                sm[tid] = m_new;
+                sl[tid] = l1 * online_alpha(m1, m_new) + l2 * online_alpha(m2, m_new);
+            }
+            __syncthreads();
+        }
+
+        // ③ 写本块 (m,l) → threadfence 保证全局可见 → 原子计数判断谁最后到
+        if (tid == 0)
+        {
+            block_m[blockIdx.x] = sm[0];
+            block_l[blockIdx.x] = sl[0];
+            __threadfence(); // 保证上面两个写对其它 block 可见
+            const unsigned int prev = atomicAdd(count, 1u);
+            is_last_block = (prev == gridDim.x - 1); // 数人头：prev == 总块数-1 就是最后
         }
         __syncthreads();
-    }
 
-    // ③ 写本块 (m,l) → threadfence 保证全局可见 → 原子计数判断谁最后到
-    if (tid == 0) {
-        block_m[blockIdx.x] = sm[0];
-        block_l[blockIdx.x] = sl[0];
-        __threadfence();                              // 保证上面两个写对其它 block 可见
-        const unsigned int prev = atomicAdd(count, 1u);
-        is_last_block = (prev == gridDim.x - 1);      // 数人头：prev == 总块数-1 就是最后
-    }
-    __syncthreads();
+        if (!is_last_block)
+            return;
 
-    if (!is_last_block) return;
-
-    // ④ 最后一个 block：合并所有 block 的 (m,l)（先串行再树归约）
-    float M = -INFINITY, L = 0.0f;
-    for (int i = tid; i < gridDim.x; i += BLOCK_SIZE) {
-        const float mi = block_m[i], li = block_l[i];
-        const float m_new = fmaxf(M, mi);
-        L = L * online_alpha(M, m_new) + li * online_alpha(mi, m_new);
-        M = m_new;
-    }
-    sm[tid] = M; sl[tid] = L;
-    __syncthreads();
-    for (int s = BLOCK_SIZE / 2; s > 0; s >>= 1) {
-        if (tid < s) {
-            const float m1 = sm[tid], l1 = sl[tid];
-            const float m2 = sm[tid + s], l2 = sl[tid + s];
-            const float m_new = fmaxf(m1, m2);
-            sm[tid] = m_new;
-            sl[tid] = l1 * online_alpha(m1, m_new) + l2 * online_alpha(m2, m_new);
+        // ④ 最后一个 block：合并所有 block 的 (m,l)（先串行再树归约）
+        float M = -INFINITY, L = 0.0f;
+        for (int i = tid; i < gridDim.x; i += BLOCK_SIZE)
+        {
+            const float mi = block_m[i], li = block_l[i];
+            const float m_new = fmaxf(M, mi);
+            L = L * online_alpha(M, m_new) + li * online_alpha(mi, m_new);
+            M = m_new;
         }
+        sm[tid] = M;
+        sl[tid] = L;
         __syncthreads();
+        for (int s = BLOCK_SIZE / 2; s > 0; s >>= 1)
+        {
+            if (tid < s)
+            {
+                const float m1 = sm[tid], l1 = sl[tid];
+                const float m2 = sm[tid + s], l2 = sl[tid + s];
+                const float m_new = fmaxf(m1, m2);
+                sm[tid] = m_new;
+                sl[tid] = l1 * online_alpha(m1, m_new) + l2 * online_alpha(m2, m_new);
+            }
+            __syncthreads();
+        }
+        if (tid == 0)
+        {
+            *out_m = sm[0];
+            *out_l = sl[0];
+        }
     }
-    if (tid == 0) {
-        *out_m = sm[0];
-        *out_l = sl[0];
-    }
+    
+    
 }
 
 // V2 宿主封装：融合归约（last-block 收尾）→ 归一化，共 2 个 kernel
@@ -431,8 +460,8 @@ __global__ void SoftmaxCoop(const float* __restrict__ input, float* __restrict__
     const int tid = threadIdx.x;
     const int base = blockIdx.x * TILE;
 
-    __shared__ float tile[TILE];
-    __shared__ float sm[BLOCK_SIZE], sl[BLOCK_SIZE];
+    __shared__ float tile[TILE];                        //将每个block负责的数据读取到共享内存中
+    __shared__ float sm[BLOCK_SIZE], sl[BLOCK_SIZE];    //每个block计算得出的max和sum
 
     // 把各个 block 的 tile 读进 shared（不再读 input），不足的补 -inf
     #pragma unroll
@@ -452,7 +481,8 @@ __global__ void SoftmaxCoop(const float* __restrict__ input, float* __restrict__
             m = m_new;
         }
     }
-    sm[tid] = m; sl[tid] = l;
+    sm[tid] = m; 
+    sl[tid] = l;
     __syncthreads();
 
     for (int s = BLOCK_SIZE / 2; s > 0; s >>= 1) {

@@ -142,11 +142,11 @@ static bool test_rmsnorm() {
 // ---------- GEMV ----------
 static void cpu_gemv(const float* W, const float* x, float* y, int M, int K) {
     for (int i = 0; i < M; ++i) {
-        float s = 0.0f;
+        double s = 0.0;   // double 累加作为真值，避免与 kernel float 累加顺序差异造成假阳性
         for (int k = 0; k < K; ++k) {
-            s += W[static_cast<size_t>(i) * K + k] * x[k];
+            s += static_cast<double>(W[static_cast<size_t>(i) * K + k]) * x[k];
         }
-        y[i] = s;
+        y[i] = static_cast<float>(s);
     }
 }
 
@@ -187,7 +187,7 @@ static bool test_gemv() {
         CUDA_CHECK(cudaFree(dx));
         CUDA_CHECK(cudaFree(dy));
 
-        const bool pass = (st == 0) && (max_err < 1e-4f);
+        const bool pass = (st == 0) && (max_err < 1e-3f);
         ok = ok && pass;
         std::printf("GEMV [%d x %d] status=%d  max_err=%.6g  -> %s\n",
                     c.M, c.K, st, max_err, pass ? "PASS" : "FAIL");
@@ -255,6 +255,14 @@ static bool test_gemv_q80() {
         CUDA_CHECK(cudaDeviceSynchronize());
         CUDA_CHECK(cudaMemcpy(hy.data(), dy, hy.size() * sizeof(float), cudaMemcpyDeviceToHost));
 
+        // 参考输出的 RMS 幅度作为“信号尺度”：int8 量化误差量级与 |W||x| 成正比，
+        // 而相对 |y| 的误差在 y≈0（求和抵消）处会爆炸，故用全局尺度归一化。
+        double ref_sq = 0.0;
+        for (size_t i = 0; i < hRef.size(); ++i) {
+            ref_sq += static_cast<double>(hRef[i]) * hRef[i];
+        }
+        const float ref_scale = 1.0f + std::sqrt(static_cast<float>(ref_sq / hRef.size()));
+
         float max_err = 0.0f;
         for (size_t i = 0; i < hy.size(); ++i) {
             max_err = std::fmax(max_err, std::fabs(hy[i] - hRef[i]));
@@ -264,11 +272,11 @@ static bool test_gemv_q80() {
         CUDA_CHECK(cudaFree(dx));
         CUDA_CHECK(cudaFree(dy));
 
-        // 误差来自 int8 量化（累加后通常 < 0.2）
-        const bool pass = (st == 0) && (max_err < 2e-1f);
+        // 误差来自 int8 量化，按“相对参考 RMS 尺度”校验（< 5%）。
+        const bool pass = (st == 0) && (max_err / ref_scale < 5e-2f);
         ok = ok && pass;
-        std::printf("GEMV_Q80 [%d x %d] status=%d  max_err=%.6g  -> %s\n",
-                    c.M, c.K, st, max_err, pass ? "PASS" : "FAIL");
+        std::printf("GEMV_Q80 [%d x %d] status=%d  max_err=%.6g (rel %.2f%%)  -> %s\n",
+                    c.M, c.K, st, max_err, 100.0f * max_err / ref_scale, pass ? "PASS" : "FAIL");
     }
     return ok;
 }
@@ -366,6 +374,58 @@ static bool test_flash_attention() {
     return ok;
 }
 
+// ---------- Softmax (1D) ----------
+static void cpu_softmax(const float* x, float* y, int N) {
+    float mx = -INFINITY;
+    for (int i = 0; i < N; ++i) {
+        mx = std::fmax(mx, x[i]);
+    }
+    float sum = 0.0f;
+    for (int i = 0; i < N; ++i) {
+        const float e = std::exp(x[i] - mx);
+        y[i] = e;
+        sum += e;
+    }
+    for (int i = 0; i < N; ++i) {
+        y[i] /= sum;
+    }
+}
+
+static bool test_softmax() {
+    // 前 5 个规模走 V3（cooperative 单 kernel），最后一个走 V4（float4 向量化）。
+    const int Ns[] = {1, 8, 64, 1000, 100000, 1 << 22};
+
+    bool ok = true;
+    for (int N : Ns) {
+        std::vector<float> hx(N), hy(N), href(N);
+        fill_random(hx, 7u);
+        cpu_softmax(hx.data(), href.data(), N);
+
+        float *dx = nullptr, *dy = nullptr;
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dx), hx.size() * sizeof(float)));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&dy), hy.size() * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice));
+
+        const int st = cuda_ops_softmax(dx, dy, N, nullptr);
+        CUDA_CHECK(cudaDeviceSynchronize());
+        CUDA_CHECK(cudaMemcpy(hy.data(), dy, hy.size() * sizeof(float), cudaMemcpyDeviceToHost));
+
+        float max_err = 0.0f;
+        for (size_t i = 0; i < hy.size(); ++i) {
+            max_err = std::fmax(max_err, std::fabs(hy[i] - href[i]));
+        }
+
+        CUDA_CHECK(cudaFree(dx));
+        CUDA_CHECK(cudaFree(dy));
+
+        const bool pass = (st == 0) && (max_err < 1e-4f);
+        ok = ok && pass;
+        std::printf("Softmax [N=%7d] status=%d  max_err=%.6g  -> %s\n",
+                    N, st, max_err, pass ? "PASS" : "FAIL");
+    }
+    return ok;
+}
+
 int main() {
     int device = 0;
     cudaDeviceProp prop{};
@@ -379,8 +439,9 @@ int main() {
     const bool ok_gemv_q80 = test_gemv_q80();
     const bool ok_rmsnorm = test_rmsnorm();
     const bool ok_fa = test_flash_attention();
+    const bool ok_softmax = test_softmax();
 
-    const bool ok = ok_sgemm && ok_gemv && ok_gemv_q80 && ok_rmsnorm && ok_fa;
+    const bool ok = ok_sgemm && ok_gemv && ok_gemv_q80 && ok_rmsnorm && ok_fa && ok_softmax;
     std::printf("\n%s\n", ok ? "cuda_ops DLL OK!" : "cuda_ops DLL FAILED!");
     return ok ? 0 : 1;
 }

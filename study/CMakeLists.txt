@@ -16,3 +16,4 @@ add_subdirectory(10_RainbowTable)
 add_subdirectory(RmsNorm)             # RMS Normalization（LeetGPU Medium）：归约(平方和) + 逐元素缩放
 add_subdirectory(Gemv)                # GEMV（LLM 解码核心）：访存受限 + warp-per-row + Q8_0 反量化融合
 add_subdirectory(Softmax)             # Softmax（attention 正常流程第②步）：双归约(max+sum) + 逐元素
+add_subdirectory(Softmax2D)           # 2D Softmax（逐行，attention 形态）：单块/单warp归约一行，无跨块同步

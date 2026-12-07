@@ -9,10 +9,16 @@ add_library(cuda_ops SHARED
     src/rmsnorm.cu
     src/gemv.cu
     src/gemv_q80.cu
+    src/softmax.cu
 )
 
 # 构建库时导出符号（dllimport/dllexport 见 include/cuda_ops/cuda_ops.h）
 target_compile_definitions(cuda_ops PRIVATE CUDA_OPS_BUILD)
+
+# cooperative_groups.h（softmax.cu 引入）会拉入 CCCL 头，CCCL 严格校验「编译器版本 == CUDART 版本」。
+# 当前 WSL 环境里 nvcc 13.5 与 torch 依赖链的 CRT 头 13.2 会误报 incompatible，
+# 用 NVIDIA 官方开关跳过该一致性检查（grid.sync 不受影响）。
+target_compile_definitions(cuda_ops PRIVATE CCCL_DISABLE_CTK_COMPATIBILITY_CHECK)
 
 target_compile_features(cuda_ops PUBLIC cxx_std_17 cuda_std_17)
 
